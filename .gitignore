@@ -1,0 +1,13 @@
+# Swift / SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Built app bundle
+*.app/
+
+# macOS
+.DS_Store
+
+# Logs
+*.log

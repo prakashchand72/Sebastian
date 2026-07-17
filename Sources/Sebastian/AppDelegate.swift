@@ -1,0 +1,202 @@
+import AppKit
+import ApplicationServices
+import AVFoundation
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem!
+    private let hotkey = HotkeyMonitor()
+    private let speech = SpeechRecognizer()
+    private let notch = NotchOverlay()
+    private let synthesizer = AVSpeechSynthesizer()
+    private let planner = ClaudePlanner()
+    private let cursorOverlay = CursorOverlay()
+    private lazy var executor = ActionExecutor(cursorOverlay: cursorOverlay)
+    private lazy var agent = AgentRunner(executor: executor)
+    private let builder = BuildRunner()
+    private var isBusy = false
+    private var currentMode: HotkeyMonitor.Mode = .command
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupStatusItem()
+        requestAccessibilityIfNeeded()
+        ScreenCapture.requestPermission()   // registers app + prompts for Screen Recording
+        synthesizer.delegate = self
+        executor.speak = { [weak self] text in self?.speak(text) }
+        agent.onProgress = { [weak self] text in self?.notch.setState(.message(text)) }
+        agent.onSpeak = { [weak self] text in self?.speak(text) }
+        agent.onFinish = { [weak self] in self?.isBusy = false }
+        builder.onProgress = { [weak self] text in self?.notch.setState(.message(text)) }
+        builder.onSpeak = { [weak self] text in self?.speak(text) }
+        builder.onFinish = { [weak self] in self?.isBusy = false }
+
+        speech.requestPermissions { granted in
+            if !granted {
+                self.notch.setState(.message("Mic / Speech permission not granted — enable Sebastian in System Settings > Privacy & Security, then restart."))
+            }
+        }
+
+        hotkey.onPressStart = { [weak self] mode in self?.beginListening(mode: mode) }
+        hotkey.onPressEnd = { [weak self] mode in self?.endListening(mode: mode) }
+        hotkey.start()
+    }
+
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            button.title = "S"
+            button.toolTip = "Sebastian — hold Control+Option to talk"
+        }
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Sebastian", action: nil, keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Hold ⌃⌥ to talk · +⇧ to dictate", action: nil, keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Say “agent <task>” for autonomous tasks", action: nil, keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        let quitItem = NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+        statusItem.menu = menu
+    }
+
+    @objc private func quit() {
+        NSApp.terminate(nil)
+    }
+
+    private func requestAccessibilityIfNeeded() {
+        let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+
+    private func beginListening(mode: HotkeyMonitor.Mode) {
+        // Holding the hotkey again always interrupts whatever it's saying.
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        // Pressing the hotkey while an agent task runs aborts it.
+        if agent.isRunning {
+            agent.cancel()
+            notch.setState(.message("Stopping…"))
+            return
+        }
+        guard !isBusy else { return }
+        isBusy = true
+        currentMode = mode
+        notch.setState(.listening)
+        speech.start()
+    }
+
+    private func endListening(mode: HotkeyMonitor.Mode) {
+        guard isBusy else { return }
+        notch.setState(.thinking)
+        speech.stop { [weak self] transcript in
+            guard let self = self else { return }
+            guard let transcript = transcript, !transcript.isEmpty else {
+                DispatchQueue.main.async {
+                    self.notch.setState(.message("Didn't catch that — try again"))
+                    self.isBusy = false
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                switch self.currentMode {
+                case .dictation: self.dictate(transcript)
+                case .command:   self.handle(transcript: transcript)
+                }
+            }
+        }
+    }
+
+    /// Extracts the task from an agent trigger phrase, or nil if not an agent
+    /// command. Accepts "agent …", "clicky agent …", "hey clicky agent …",
+    /// "agent mode …".
+    private func agentTask(from transcript: String) -> String? {
+        var t = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = t.lowercased()
+        let triggers = ["clicky agent", "hey clicky agent", "agent mode", "agent"]
+        for trig in triggers where lower.hasPrefix(trig) {
+            t = String(t.dropFirst(trig.count)).trimmingCharacters(in: CharacterSet(charactersIn: " ,:"))
+            return t.isEmpty ? nil : t
+        }
+        return nil
+    }
+
+    /// Dictation: type exactly what was said into the focused field. No LLM.
+    private func dictate(_ transcript: String) {
+        notch.setState(.idle)
+        executor.execute([Action.typing(transcript)], screenshot: nil)
+        isBusy = false
+    }
+
+    private func handle(transcript: String) {
+        // 0) Agent mode: "agent <task>", "clicky agent <task>", "agent mode <task>".
+        if let task = agentTask(from: transcript) {
+            notch.setState(.thinking)
+            agent.run(task: task)
+            return
+        }
+
+        // 0b) Build mode: "make/build/create a website/app/…".
+        if let task = BuildRunner.buildTask(from: transcript) {
+            notch.setState(.thinking)
+            builder.run(task: task)
+            return
+        }
+
+        // 1) Instant fast-path for the dead-obvious commands (no LLM wait).
+        if let plan = FastPath.plan(for: transcript) {
+            DispatchQueue.main.async { self.run(plan: plan, screenshot: nil) }
+            return
+        }
+
+        // 2) Everything else: let Claude think. Capture the screen so screen-
+        //    grounded requests ("click the…", "what's this") work; the planner
+        //    only reads it when relevant.
+        let screenshot = ScreenCapture.captureMainDisplay()
+        planner.plan(transcript: transcript, screenshot: screenshot) { [weak self] result in
+            guard let self = self else { return }
+            if let path = screenshot?.path {
+                try? FileManager.default.removeItem(atPath: path)
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let planResult):
+                    self.run(plan: planResult.plan, screenshot: planResult.screenshot)
+                case .failure(let error):
+                    self.notch.setState(.message("Error: \(error.localizedDescription)"))
+                    self.isBusy = false
+                }
+            }
+        }
+    }
+
+    private func run(plan: Plan, screenshot: ScreenshotResult?) {
+        executor.lastSpokenAnswer = plan.say
+        executor.execute(plan.actions, screenshot: screenshot)
+        if plan.say.isEmpty {
+            notch.setState(.idle)
+        } else {
+            speak(plan.say)
+        }
+        isBusy = false
+    }
+
+    private func speak(_ text: String) {
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.rate = 0.5
+        synthesizer.speak(utterance)
+    }
+}
+
+extension AppDelegate: AVSpeechSynthesizerDelegate {
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        notch.setState(.speaking)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        notch.setState(.idle)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        notch.setState(.idle)
+    }
+}
