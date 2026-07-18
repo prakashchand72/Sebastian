@@ -34,11 +34,18 @@ PLIST
 
 xattr -cr "$APP"
 
-# Ad-hoc code-sign with a STABLE identifier so macOS keeps Screen Recording /
-# Accessibility / Microphone grants across rebuilds. Without this, every rebuild
-# changes the app's identity and you'd have to re-grant permissions each time.
-codesign --force --deep --sign - \
-  --identifier "com.local.sebastian" \
-  "$APP" 2>/dev/null && echo "Signed (ad-hoc)" || echo "codesign failed (continuing unsigned)"
+# Code-sign with a STABLE self-signed identity so macOS keeps Screen Recording /
+# Accessibility / Microphone grants across rebuilds. A self-signed cert (created
+# once in the login keychain) gives a stable designated requirement based on the
+# cert — unlike an ad-hoc signature whose hash changes every build and silently
+# invalidates the grant. Falls back to ad-hoc if the cert isn't present.
+CERT_NAME="Sebastian Local Signing"
+if security find-identity -p codesigning 2>/dev/null | grep -q "$CERT_NAME"; then
+  codesign --force --deep --sign "$CERT_NAME" --identifier "com.local.sebastian" "$APP" \
+    && echo "Signed (stable cert)" || echo "cert sign failed"
+else
+  codesign --force --deep --sign - --identifier "com.local.sebastian" "$APP" 2>/dev/null \
+    && echo "Signed (ad-hoc)" || echo "codesign failed (unsigned)"
+fi
 
 echo "Built $APP"

@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         requestAccessibilityIfNeeded()
         nudgeScreenRecordingIfNeeded()
+        startupSelfTest()
         synthesizer.delegate = self
         executor.speak = { [weak self] text in self?.speak(text) }
         agent.onProgress = { [weak self] text in self?.notch.setState(.message(text)) }
@@ -67,6 +68,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// On launch, fire a throwaway ScreenCaptureKit capture to trigger the
     /// modern "allow screen recording" prompt. If permission is still missing a
     /// moment later, open the settings pane and tell the user in the notch.
+    /// At launch, log whether screen capture actually works end-to-end, so the
+    /// permission state can be verified from the log without a voice command.
+    private func startupSelfTest() {
+        ClaudeBridge.log("STARTUP: hasScreenPermission=\(ScreenCapture.hasPermission())")
+        ScreenCapture.captureMainDisplay { shot in
+            if let shot = shot {
+                try? FileManager.default.removeItem(atPath: shot.path)
+                ClaudeBridge.log("STARTUP CAPTURE: OK \(shot.pixelWidth)x\(shot.pixelHeight)")
+            } else {
+                ClaudeBridge.log("STARTUP CAPTURE: FAILED")
+            }
+        }
+    }
+
     private func nudgeScreenRecordingIfNeeded() {
         guard !ScreenCapture.hasPermission() else { return }
         // Prompt exactly once at launch (not on every command).
