@@ -257,7 +257,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func speak(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.rate = 0.5
+        utterance.voice = VoicePicker.best
+        // Slightly faster + natural pitch reads less robotic than the defaults.
+        utterance.rate = 0.52
+        utterance.pitchMultiplier = 1.0
+        utterance.postUtteranceDelay = 0.0
         synthesizer.speak(utterance)
     }
 }
