@@ -25,7 +25,7 @@ final class NotchView: NSView {
 
     private var waveformTimer: Timer?
     private var phase: CGFloat = 0
-    private let barsPerWing = 5
+    private let barsPerWing = 6
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -41,6 +41,14 @@ final class NotchView: NSView {
     private func setupBackground() {
         background.wantsLayer = true
         background.layer?.backgroundColor = NSColor.black.cgColor
+        // Premium: a hairline top highlight + soft outer shadow so the pill
+        // reads as a polished piece of glass extending the notch.
+        background.layer?.borderWidth = 0.5
+        background.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        background.layer?.shadowColor = NSColor.black.cgColor
+        background.layer?.shadowOpacity = 0.5
+        background.layer?.shadowRadius = 10
+        background.layer?.shadowOffset = CGSize(width: 0, height: -2)
         addSubview(background)
     }
 
@@ -102,8 +110,8 @@ final class NotchView: NSView {
         }
     }
 
-    private let barWidth: CGFloat = 3.5
-    private let barSpacing: CGFloat = 5
+    private let barWidth: CGFloat = 3
+    private let barSpacing: CGFloat = 4
 
     /// Lays bars into the left wing [0, wingEnd] and right wing [gapEnd, width],
     /// leaving the physical-notch gap empty in the middle.
@@ -209,7 +217,7 @@ final class NotchView: NSView {
         guard bounds.height > 0 else { return }
         phase += 0.16
         let mid = bounds.height / 2
-        let maxHalf = max(mid - 4, 4)
+        let maxHalf = max(mid - 7, 4)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for (i, bar) in barLayers.enumerated() {
             let idxInWing = CGFloat(i % barsPerWing)

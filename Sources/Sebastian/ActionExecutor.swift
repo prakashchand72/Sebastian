@@ -21,18 +21,45 @@ final class ActionExecutor {
 
     func execute(_ actions: [Action], screenshot: ScreenshotResult?) {
         // Batch all annotate actions so they render together (arrow + box +
-        // label as one guidance layer) instead of replacing each other.
+        // label as one guidance layer).
         var annotations: [CursorOverlay.Annotation] = []
+        var sequence: [Action] = []
         for action in actions {
             if action.type == "annotate", let s = screenshot,
                let ann = annotation(from: action, in: s) {
                 annotations.append(ann)
             } else {
-                execute(action, screenshot: screenshot)
+                sequence.append(action)
             }
         }
-        if !annotations.isEmpty {
-            cursorOverlay.show(annotations)
+        if !annotations.isEmpty { cursorOverlay.show(annotations) }
+        // Run the remaining actions in order, pausing after ones that need the
+        // target app/window to become ready before the next step lands.
+        runSequence(sequence, index: 0, screenshot: screenshot)
+    }
+
+    /// Executes actions one at a time, waiting an appropriate beat after each so
+    /// that e.g. "open Terminal" finishes launching before the next "type"
+    /// action is delivered to it.
+    private func runSequence(_ actions: [Action], index: Int, screenshot: ScreenshotResult?) {
+        guard index < actions.count else { return }
+        let action = actions[index]
+        execute(action, screenshot: screenshot)
+        let delay = Self.postDelay(for: action.type)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.runSequence(actions, index: index + 1, screenshot: screenshot)
+        }
+    }
+
+    private static func postDelay(for type: String) -> Double {
+        switch type {
+        case "open_app", "open_url": return 1.6   // wait for launch + focus
+        case "run_terminal":         return 0.9
+        case "close_app":            return 0.4
+        case "click":                return 0.6
+        case "key":                  return 0.35
+        case "type":                 return 0.3
+        default:                     return 0.1
         }
     }
 
@@ -48,6 +75,7 @@ final class ActionExecutor {
         case "key":            if let k = action.keys { pressKeys(k) }
         case "type":           if let t = action.text { typeText(t) }
         case "scroll":         scroll(dx: action.x ?? 0, dy: action.y ?? 0)
+        case "run_terminal":   if let cmd = action.text { runInTerminal(cmd) }
         case "timer":          if let secs = action.seconds { startTimer(secs, label: action.label) }
         case "copy":           copyLastAnswer()
         case "none":           break
@@ -69,6 +97,20 @@ final class ActionExecutor {
         proc.arguments = ["-a", appName]
         do { try proc.run(); proc.waitUntilExit(); return proc.terminationStatus == 0 }
         catch { return false }
+    }
+
+    /// Opens Terminal (if needed) and runs a command in it — visible to the
+    /// user, so they always see what's being executed.
+    private func runInTerminal(_ command: String) {
+        let safe = command.replacingOccurrences(of: "\\", with: "\\\\")
+                          .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = """
+        tell application "Terminal"
+            activate
+            do script "\(safe)"
+        end tell
+        """
+        runAppleScript(script)
     }
 
     private func closeApp(_ name: String) {

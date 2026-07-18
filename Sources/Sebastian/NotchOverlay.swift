@@ -68,13 +68,13 @@ final class NotchOverlay {
                 self.resize(to: notch, on: screen)
             case .listening:
                 self.view.mode = .listening
-                self.resizeWinged(notch: notch, height: 46, on: screen)
+                self.resizeWinged(notch: notch, height: notch.height, on: screen)
             case .thinking:
                 self.view.mode = .thinking
-                self.resizeWinged(notch: notch, height: 44, on: screen)
+                self.resizeWinged(notch: notch, height: notch.height, on: screen)
             case .speaking:
                 self.view.mode = .speaking
-                self.resizeWinged(notch: notch, height: 46, on: screen)
+                self.resizeWinged(notch: notch, height: notch.height, on: screen)
             case .message(let text):
                 self.view.mode = .message(text)
                 let width = min(max(CGFloat(text.count) * 6.2 + 40, max(notch.width + 120, 280)), 620)
@@ -107,8 +107,9 @@ final class NotchOverlay {
 
     private func resize(to rect: NSRect, on screen: NSScreen) {
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.34
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            ctx.duration = 0.42
+            // Gentle spring-like overshoot for a premium feel.
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.28, 1.35, 0.5, 1.0)
             window.animator().setFrame(rect, display: true)
         }
         view.frame = NSRect(origin: .zero, size: rect.size)
