@@ -76,6 +76,8 @@ final class ActionExecutor {
         case "type":           if let t = action.text { typeText(t) }
         case "scroll":         scroll(dx: action.x ?? 0, dy: action.y ?? 0)
         case "run_terminal":   if let cmd = action.text { runInTerminal(cmd) }
+        case "show_desktop":   hideAllApps()
+        case "mission_control": missionControl()
         case "timer":          if let secs = action.seconds { startTimer(secs, label: action.label) }
         case "copy":           copyLastAnswer()
         case "none":           break
@@ -97,6 +99,28 @@ final class ActionExecutor {
         proc.arguments = ["-a", appName]
         do { try proc.run(); proc.waitUntilExit(); return proc.terminationStatus == 0 }
         catch { return false }
+    }
+
+    /// "Minimize everything" / "show desktop" — hides every visible app so the
+    /// desktop is cleared. Uses System Events (needs Accessibility), which is
+    /// reliable, unlike cmd+opt+m (which only minimizes the front app).
+    private func hideAllApps() {
+        let script = """
+        tell application "System Events"
+            set procs to (every process whose visible is true and background only is false)
+            repeat with p in procs
+                try
+                    set visible of p to false
+                end try
+            end repeat
+        end tell
+        """
+        runAppleScript(script)
+    }
+
+    private func missionControl() {
+        // Mission Control key (F3 / key code 160) via System Events.
+        runAppleScript("tell application \"System Events\" to key code 160")
     }
 
     /// Opens Terminal (if needed) and runs a command in it — visible to the

@@ -69,6 +69,8 @@ final class ClaudePlanner {
         - {"type":"type","text":"..."}                                   // type text
         - {"type":"run_terminal","text":"<shell command>"}               // open Terminal and run a command (visible)
         - {"type":"shell_query","text":"<shell command>"}                // run a command, read its output, SPEAK the answer
+        - {"type":"show_desktop"}                                        // minimize/hide ALL windows (show desktop)
+        - {"type":"mission_control"}                                     // open Mission Control
         - {"type":"timer","seconds":<num>,"label":"<e.g. 5 minutes>"}    // countdown timer
         - {"type":"none"}                                                // no action; just speak
 
@@ -92,6 +94,10 @@ final class ClaudePlanner {
         - Plain questions (facts, math, chat) -> actions:[{"type":"none"}] with the full answer in "say".
         - Use point/click/key/type when interacting with the screen; annotate (box/circle/arrow + label) to \
         TEACH or GUIDE ("how do I…", "show me where…"). Combine several annotate actions for a walkthrough.
+        - "minimize everything" / "show desktop" / "hide all windows" / "clear my screen" -> show_desktop \
+        (one action; never emit raw key combos for this). "open mission control" / "show all windows" -> mission_control.
+        - For a keyboard shortcut, emit ONE valid combo like "cmd+m" or "cmd+alt+m" — never chain multiple \
+        letters like "cmd+alt+h+m".
         - "set a timer for N minutes/seconds" -> timer action with seconds = total in seconds.\(screenBlock)\(historyBlock)
 
         User said: "\(transcript)"
