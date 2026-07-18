@@ -24,10 +24,17 @@ enum ScreenCapture {
         }
     }
 
-    /// Captures the main display via ScreenCaptureKit and writes a PNG. Async
-    /// because SCScreenshotManager is async; returns nil (and logs) on failure
-    /// or missing permission. The first call triggers the permission prompt.
+    /// Captures the main display via ScreenCaptureKit and writes a PNG. Returns
+    /// nil immediately WITHOUT prompting when permission isn't granted — this is
+    /// what stops the macOS "record your screen" dialog popping up on every
+    /// command. Permission is requested only once, explicitly, via
+    /// requestPermission(). Async because SCScreenshotManager is async.
     static func captureMainDisplay(completion: @escaping (ScreenshotResult?) -> Void) {
+        guard hasPermission() else {
+            ClaudeBridge.log("SCREENSHOT: skipped (no permission, not prompting)")
+            completion(nil)
+            return
+        }
         Task {
             let result = await capture()
             completion(result)

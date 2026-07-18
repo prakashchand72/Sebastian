@@ -11,8 +11,8 @@ final class ClaudePlanner {
         let screenshot: ScreenshotResult?
     }
 
-    func plan(transcript: String, screenshot: ScreenshotResult?, completion: @escaping (Result<PlanResult, Error>) -> Void) {
-        let prompt = Self.buildPrompt(transcript: transcript, screenshot: screenshot)
+    func plan(transcript: String, screenshot: ScreenshotResult?, history: [(user: String, assistant: String)] = [], completion: @escaping (Result<PlanResult, Error>) -> Void) {
+        let prompt = Self.buildPrompt(transcript: transcript, screenshot: screenshot, history: history)
         ClaudeBridge.shared.ask(prompt, usesScreenshot: screenshot != nil) { result in
             switch result {
             case .success(let raw):
@@ -32,7 +32,7 @@ final class ClaudePlanner {
 
     // MARK: - Prompt
 
-    static func buildPrompt(transcript: String, screenshot: ScreenshotResult?) -> String {
+    static func buildPrompt(transcript: String, screenshot: ScreenshotResult?, history: [(user: String, assistant: String)] = []) -> String {
         var screenBlock = ""
         if let s = screenshot {
             screenBlock = """
@@ -42,6 +42,12 @@ final class ClaudePlanner {
             (e.g. "click the…", "where is…", "what's this", "summarize this"). For point/click actions, \
             give x,y in that image's pixel coordinates.
             """
+        }
+
+        var historyBlock = ""
+        if !history.isEmpty {
+            let lines = history.suffix(5).map { "User: \($0.user)\nYou: \($0.assistant)" }.joined(separator: "\n")
+            historyBlock = "\n\nRecent conversation (for context / follow-ups like \"and that one too\"):\n\(lines)"
         }
 
         return """
@@ -61,7 +67,8 @@ final class ClaudePlanner {
         - {"type":"click","x":<num>,"y":<num>,"label":"<what it is>"}   // move mouse there and click
         - {"type":"key","keys":"cmd+t"}                                  // press a keyboard shortcut
         - {"type":"type","text":"..."}                                   // type text
-        - {"type":"run_terminal","text":"<shell command>"}               // open Terminal and run a command
+        - {"type":"run_terminal","text":"<shell command>"}               // open Terminal and run a command (visible)
+        - {"type":"shell_query","text":"<shell command>"}                // run a command, read its output, SPEAK the answer
         - {"type":"timer","seconds":<num>,"label":"<e.g. 5 minutes>"}    // countdown timer
         - {"type":"none"}                                                // no action; just speak
 
@@ -73,14 +80,19 @@ final class ClaudePlanner {
         - Compound commands: emit every step in order. E.g. "open terminal and run nmap on example.com" -> \
         [{"type":"run_terminal","text":"nmap example.com"}]. "open chrome then go to gmail" -> \
         [{"type":"open_app","name":"Google Chrome"},{"type":"open_url","url":"https://mail.google.com"}].
-        - Anything that is a shell/CLI command ("run nmap…", "ping…", "git…", "npm…", "start claude in terminal") \
-        -> run_terminal with the exact command. To launch the Claude CLI, run_terminal "claude".
+        - If the user wants an ANSWER that a command can produce ("what ports are open on localhost", \
+        "what's my IP", "how much disk space is left", "is X running", "what's my battery") -> use \
+        shell_query with the command (e.g. "lsof -nP -iTCP -sTCP:LISTEN"); Sebastian runs it, reads the \
+        output, and speaks the answer. Put a brief "Checking…" style line in "say".
+        - If the user just wants to RUN something in a visible terminal ("open terminal and run nmap…", \
+        "start claude in the terminal") -> run_terminal with the exact command. To launch the Claude CLI, \
+        run_terminal "claude".
         - "open/play X on <website>" -> web_search with that site.
         - "open/launch <app>" with no website -> open_app.
         - Plain questions (facts, math, chat) -> actions:[{"type":"none"}] with the full answer in "say".
         - Use point/click/key/type when interacting with the screen; annotate (box/circle/arrow + label) to \
         TEACH or GUIDE ("how do I…", "show me where…"). Combine several annotate actions for a walkthrough.
-        - "set a timer for N minutes/seconds" -> timer action with seconds = total in seconds.\(screenBlock)
+        - "set a timer for N minutes/seconds" -> timer action with seconds = total in seconds.\(screenBlock)\(historyBlock)
 
         User said: "\(transcript)"
         """

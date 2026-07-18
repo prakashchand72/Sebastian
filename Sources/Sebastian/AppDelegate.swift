@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let builder = BuildRunner()
     private var isBusy = false
     private var currentMode: HotkeyMonitor.Mode = .command
+    /// Rolling short-term memory of recent exchanges for follow-up context.
+    private var history: [(user: String, assistant: String)] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
@@ -67,13 +69,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// moment later, open the settings pane and tell the user in the notch.
     private func nudgeScreenRecordingIfNeeded() {
         guard !ScreenCapture.hasPermission() else { return }
-        ScreenCapture.captureMainDisplay { [weak self] shot in
-            if let path = shot?.path { try? FileManager.default.removeItem(atPath: path) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                guard let self = self, !ScreenCapture.hasPermission() else { return }
-                self.notch.setState(.message("Enable Screen Recording for Sebastian in the window that opened, then Quit & Reopen."))
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-            }
+        // Prompt exactly once at launch (not on every command).
+        ScreenCapture.requestPermission()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self = self, !ScreenCapture.hasPermission() else { return }
+            self.notch.setState(.message("Enable Screen Recording for Sebastian in Settings, then Quit & Reopen."))
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
         }
     }
 
@@ -159,23 +160,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 1) Instant fast-path for the dead-obvious commands (no LLM wait).
         if let plan = FastPath.plan(for: transcript) {
-            DispatchQueue.main.async { self.run(plan: plan, screenshot: nil) }
+            DispatchQueue.main.async { self.run(plan: plan, screenshot: nil, transcript: transcript) }
             return
         }
 
         // 2) Everything else: let Claude think. Capture the screen so screen-
-        //    grounded requests ("click the…", "what's this") work; the planner
-        //    only reads it when relevant.
+        //    grounded requests work — but only if permission is granted, so we
+        //    never trigger the macOS prompt on a normal command.
         ScreenCapture.captureMainDisplay { [weak self] screenshot in
             guard let self = self else { return }
-            self.planner.plan(transcript: transcript, screenshot: screenshot) { result in
+            self.planner.plan(transcript: transcript, screenshot: screenshot, history: self.history) { result in
                 if let path = screenshot?.path {
                     try? FileManager.default.removeItem(atPath: path)
                 }
                 DispatchQueue.main.async {
                     switch result {
                     case .success(let planResult):
-                        self.run(plan: planResult.plan, screenshot: planResult.screenshot)
+                        self.run(plan: planResult.plan, screenshot: planResult.screenshot, transcript: transcript)
                     case .failure(let error):
                         self.notch.setState(.message("Error: \(error.localizedDescription)"))
                         self.isBusy = false
@@ -185,15 +186,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func run(plan: Plan, screenshot: ScreenshotResult?) {
+    private func run(plan: Plan, screenshot: ScreenshotResult?, transcript: String) {
+        // shell_query: run the command, read its output, and SPEAK the answer.
+        if let q = plan.actions.first(where: { $0.type == "shell_query" }), let cmd = q.text {
+            if !plan.say.isEmpty { speak(plan.say) }
+            ShellRunner.run(cmd) { [weak self] output in
+                self?.summarizeAndSpeak(command: cmd, output: output, transcript: transcript)
+            }
+            return
+        }
+
         executor.lastSpokenAnswer = plan.say
         executor.execute(plan.actions, screenshot: screenshot)
         if plan.say.isEmpty {
             notch.setState(.idle)
         } else {
             speak(plan.say)
+            record(user: transcript, assistant: plan.say)
         }
         isBusy = false
+    }
+
+    /// Turns raw command output into one spoken sentence answering the request.
+    private func summarizeAndSpeak(command: String, output: String, transcript: String) {
+        DispatchQueue.main.async { self.notch.setState(.thinking) }
+        let prompt = """
+        The user asked: "\(transcript)"
+        I ran this command: \(command)
+        Its output was:
+        \(output.isEmpty ? "(no output)" : output)
+
+        Answer the user's request in ONE short, natural sentence suitable for being read aloud. \
+        Do not mention the command or output format — just give the answer.
+        """
+        ClaudeBridge.shared.ask(prompt) { [weak self] result in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                let answer: String
+                switch result {
+                case .success(let a): answer = a.isEmpty ? "Done." : a
+                case .failure:        answer = "I ran it, but couldn't read the result."
+                }
+                self.executor.lastSpokenAnswer = answer
+                self.speak(answer)
+                self.record(user: transcript, assistant: answer)
+                self.isBusy = false
+            }
+        }
+    }
+
+    private func record(user: String, assistant: String) {
+        history.append((user: user, assistant: assistant))
+        if history.count > 6 { history.removeFirst(history.count - 6) }
     }
 
     private func speak(_ text: String) {
