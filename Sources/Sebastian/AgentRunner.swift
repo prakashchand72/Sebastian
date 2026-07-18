@@ -54,11 +54,17 @@ final class AgentRunner {
         if cancelled { finish("Stopped.") ; return }
         if step >= maxSteps { finish("I've hit my step limit for this task.") ; return }
 
-        guard let shot = ScreenCapture.captureMainDisplay() else {
-            finish("I couldn't capture the screen.") ; return
+        ScreenCapture.captureMainDisplay { [weak self] maybeShot in
+            guard let self = self else { return }
+            guard let shot = maybeShot else {
+                self.finish("I couldn't capture the screen — grant Screen Recording permission.") ; return
+            }
+            let prompt = Self.stepPrompt(task: task, history: history, step: step, shot: shot)
+            self.runStep(prompt: prompt, shot: shot, task: task, history: history, step: step)
         }
-        let prompt = Self.stepPrompt(task: task, history: history, step: step, shot: shot)
+    }
 
+    private func runStep(prompt: String, shot: ScreenshotResult, task: String, history: [String], step: Int) {
         ClaudeBridge.shared.ask(prompt, usesScreenshot: true) { [weak self] result in
             guard let self = self else { return }
             try? FileManager.default.removeItem(atPath: shot.path)

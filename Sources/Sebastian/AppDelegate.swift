@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
         requestAccessibilityIfNeeded()
-        ScreenCapture.requestPermission()   // registers app + prompts for Screen Recording
+        nudgeScreenRecordingIfNeeded()
         synthesizer.delegate = self
         executor.speak = { [weak self] text in self?.speak(text) }
         agent.onProgress = { [weak self] text in self?.notch.setState(.message(text)) }
@@ -60,6 +60,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quit() {
         NSApp.terminate(nil)
+    }
+
+    /// On launch, fire a throwaway ScreenCaptureKit capture to trigger the
+    /// modern "allow screen recording" prompt. If permission is still missing a
+    /// moment later, open the settings pane and tell the user in the notch.
+    private func nudgeScreenRecordingIfNeeded() {
+        guard !ScreenCapture.hasPermission() else { return }
+        ScreenCapture.captureMainDisplay { [weak self] shot in
+            if let path = shot?.path { try? FileManager.default.removeItem(atPath: path) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                guard let self = self, !ScreenCapture.hasPermission() else { return }
+                self.notch.setState(.message("Enable Screen Recording for Sebastian in the window that opened, then Quit & Reopen."))
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+            }
+        }
     }
 
     private func requestAccessibilityIfNeeded() {
@@ -151,19 +166,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 2) Everything else: let Claude think. Capture the screen so screen-
         //    grounded requests ("click the…", "what's this") work; the planner
         //    only reads it when relevant.
-        let screenshot = ScreenCapture.captureMainDisplay()
-        planner.plan(transcript: transcript, screenshot: screenshot) { [weak self] result in
+        ScreenCapture.captureMainDisplay { [weak self] screenshot in
             guard let self = self else { return }
-            if let path = screenshot?.path {
-                try? FileManager.default.removeItem(atPath: path)
-            }
-            DispatchQueue.main.async {
-                switch result {
-                case .success(let planResult):
-                    self.run(plan: planResult.plan, screenshot: planResult.screenshot)
-                case .failure(let error):
-                    self.notch.setState(.message("Error: \(error.localizedDescription)"))
-                    self.isBusy = false
+            self.planner.plan(transcript: transcript, screenshot: screenshot) { result in
+                if let path = screenshot?.path {
+                    try? FileManager.default.removeItem(atPath: path)
+                }
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(let planResult):
+                        self.run(plan: planResult.plan, screenshot: planResult.screenshot)
+                    case .failure(let error):
+                        self.notch.setState(.message("Error: \(error.localizedDescription)"))
+                        self.isBusy = false
+                    }
                 }
             }
         }

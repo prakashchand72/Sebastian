@@ -31,8 +31,16 @@ final class BuildRunner {
         // Reference the current screen if the request says "this/similar/like".
         let wantsReference = ["this", "similar", "like that", "same as", "clone", "recreate", "replicate"]
             .contains { task.lowercased().contains($0) }
-        let screenshot = wantsReference ? ScreenCapture.captureMainDisplay() : nil
+        if wantsReference {
+            ScreenCapture.captureMainDisplay { [weak self] shot in
+                DispatchQueue.main.async { self?.startBuild(task: task, screenshot: shot) }
+            }
+        } else {
+            startBuild(task: task, screenshot: nil)
+        }
+    }
 
+    private func startBuild(task: String, screenshot: ScreenshotResult?) {
         let workspace = makeWorkspace(for: task)
         onProgress?("Building…")
         onSpeak?("On it — building that now. This may take a minute.")

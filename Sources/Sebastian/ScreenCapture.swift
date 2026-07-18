@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import ScreenCaptureKit
 
 struct ScreenshotResult {
     let path: String
@@ -13,44 +14,56 @@ enum ScreenCapture {
         CGPreflightScreenCaptureAccess()
     }
 
-    /// Triggers the macOS "Sebastian wants to record this computer's screen"
-    /// prompt and registers the app in the Screen Recording list. Safe to call
-    /// at launch; returns immediately with the current grant state.
-    @discardableResult
-    static func requestPermission() -> Bool {
-        CGRequestScreenCaptureAccess()
+    /// Triggers the Screen Recording prompt via ScreenCaptureKit (the modern
+    /// API — unlike CGDisplayCreateImage, this reliably registers a menu-bar
+    /// app in the list and shows the prompt on macOS 14+).
+    static func requestPermission() {
+        _ = CGRequestScreenCaptureAccess()
+        Task {
+            _ = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
     }
 
-    /// Captures the main display in-process (so the TCC grant is attributed to
-    /// Sebastian itself), writes a PNG to a temp file, and returns its path
-    /// plus pixel dimensions. Returns nil if permission is missing or capture
-    /// fails — the caller then answers without a screenshot.
-    static func captureMainDisplay() -> ScreenshotResult? {
-        guard CGPreflightScreenCaptureAccess() else {
-            ClaudeBridge.log("SCREENSHOT: no Screen Recording permission")
-            CGRequestScreenCaptureAccess()
-            return nil
+    /// Captures the main display via ScreenCaptureKit and writes a PNG. Async
+    /// because SCScreenshotManager is async; returns nil (and logs) on failure
+    /// or missing permission. The first call triggers the permission prompt.
+    static func captureMainDisplay(completion: @escaping (ScreenshotResult?) -> Void) {
+        Task {
+            let result = await capture()
+            completion(result)
         }
+    }
 
-        let displayID = CGMainDisplayID()
-        guard let cgImage = CGDisplayCreateImage(displayID) else {
-            ClaudeBridge.log("SCREENSHOT: CGDisplayCreateImage returned nil")
-            return nil
-        }
-
-        let path = NSTemporaryDirectory() + "sebastian_\(UUID().uuidString).png"
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        guard let data = rep.representation(using: .png, properties: [:]) else {
-            ClaudeBridge.log("SCREENSHOT: PNG encode failed")
-            return nil
-        }
+    private static func capture() async -> ScreenshotResult? {
         do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
+                    ?? content.displays.first else {
+                ClaudeBridge.log("SCREENSHOT: no display found")
+                return nil
+            }
+
+            let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+            let config = SCStreamConfiguration()
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            config.width = Int(CGFloat(display.width) * scale)
+            config.height = Int(CGFloat(display.height) * scale)
+            config.showsCursor = true
+
+            let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+
+            let path = NSTemporaryDirectory() + "sebastian_\(UUID().uuidString).png"
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            guard let data = rep.representation(using: .png, properties: [:]) else {
+                ClaudeBridge.log("SCREENSHOT: PNG encode failed")
+                return nil
+            }
             try data.write(to: URL(fileURLWithPath: path))
+            ClaudeBridge.log("SCREENSHOT: captured \(cgImage.width)x\(cgImage.height)")
+            return ScreenshotResult(path: path, pixelWidth: cgImage.width, pixelHeight: cgImage.height)
         } catch {
-            ClaudeBridge.log("SCREENSHOT: write failed \(error.localizedDescription)")
+            ClaudeBridge.log("SCREENSHOT: capture failed — \(error.localizedDescription) (grant Screen Recording)")
             return nil
         }
-        ClaudeBridge.log("SCREENSHOT: captured \(cgImage.width)x\(cgImage.height)")
-        return ScreenshotResult(path: path, pixelWidth: cgImage.width, pixelHeight: cgImage.height)
     }
 }

@@ -33,4 +33,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 xattr -cr "$APP"
+
+# Ad-hoc code-sign with a STABLE identifier so macOS keeps Screen Recording /
+# Accessibility / Microphone grants across rebuilds. Without this, every rebuild
+# changes the app's identity and you'd have to re-grant permissions each time.
+codesign --force --deep --sign - \
+  --identifier "com.local.sebastian" \
+  "$APP" 2>/dev/null && echo "Signed (ad-hoc)" || echo "codesign failed (continuing unsigned)"
+
 echo "Built $APP"
