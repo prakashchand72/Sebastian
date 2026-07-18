@@ -71,7 +71,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// At launch, log whether screen capture actually works end-to-end, so the
     /// permission state can be verified from the log without a voice command.
     private func startupSelfTest() {
-        ClaudeBridge.log("STARTUP: hasScreenPermission=\(ScreenCapture.hasPermission())")
+        let ax = AXIsProcessTrusted()
+        ClaudeBridge.log("STARTUP: hasScreenPermission=\(ScreenCapture.hasPermission()) hasAccessibility=\(ax)")
+        if !ax {
+            // Accessibility is required for clicks/keystrokes/typing/full-screen.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                self.notch.setState(.message("Enable Accessibility for Sebastian so it can click and type, then Quit & Reopen."))
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+            }
+        }
         ScreenCapture.captureMainDisplay { shot in
             if let shot = shot {
                 try? FileManager.default.removeItem(atPath: shot.path)
